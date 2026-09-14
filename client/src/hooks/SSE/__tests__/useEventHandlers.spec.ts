@@ -3,9 +3,11 @@ import type { EventSubmission, TMessage } from 'librechat-data-provider';
 import {
   buildCreatedInitialResponse,
   getExistingConversationAbortMessages,
+  hasJapaneseAdvice,
   isInitialNewConversationSubmission,
   mergeErrorMessages,
   mergeRegenerateFinalMessages,
+  preserveMessageMetadataAndFiles,
   startedAsNewConversation,
 } from '~/hooks/SSE/useEventHandlers';
 
@@ -287,5 +289,107 @@ describe('mergeErrorMessages', () => {
 
     expect(merged.map(({ messageId }) => messageId)).toEqual(['user-1', 'assistant-1']);
     expect(merged[1]).toEqual(errorMessage);
+  });
+});
+
+describe('hasJapaneseAdvice', () => {
+  it('returns true when message has japaneseAdvice metadata', () => {
+    const messages = [
+      {
+        messageId: 'msg-1',
+        metadata: {
+          japaneseAdvice: {
+            status: 'ok',
+            summaryEnglish: 'Looks good',
+            issues: [],
+            checkedAt: 123456,
+          },
+        },
+      } as unknown as TMessage,
+    ];
+    expect(hasJapaneseAdvice(messages, 'msg-1')).toBe(true);
+    expect(hasJapaneseAdvice(messages, 'msg-2')).toBe(false);
+  });
+
+  it('returns false when message has no metadata or advice', () => {
+    const messages = [{ messageId: 'msg-1' } as unknown as TMessage];
+    expect(hasJapaneseAdvice(messages, 'msg-1')).toBe(false);
+    expect(hasJapaneseAdvice(undefined, 'msg-1')).toBe(false);
+  });
+});
+
+describe('preserveMessageMetadataAndFiles', () => {
+  it('preserves japaneseAdvice metadata and files from currentMessages when missing in finalMessages', () => {
+    const advice = {
+      status: 'ok' as const,
+      summaryEnglish: 'All natural',
+      issues: [],
+      checkedAt: 1234567,
+    };
+    const currentMessages: TMessage[] = [
+      {
+        messageId: 'user-1',
+        text: 'Konnichiwa',
+        files: [{ file_id: 'file-1' } as never],
+        metadata: {
+          japaneseAdvice: advice,
+        },
+      } as unknown as TMessage,
+    ];
+
+    const finalMessages: TMessage[] = [
+      {
+        messageId: 'user-1',
+        text: 'Konnichiwa',
+      } as unknown as TMessage,
+      {
+        messageId: 'assistant-1',
+        text: 'Konnichiwa!',
+      } as unknown as TMessage,
+    ];
+
+    const result = preserveMessageMetadataAndFiles({
+      finalMessages,
+      currentMessages,
+    });
+
+    expect(result[0].metadata?.japaneseAdvice).toEqual(advice);
+    expect(result[0].files).toEqual([{ file_id: 'file-1' }]);
+    expect(result[1].messageId).toBe('assistant-1');
+  });
+
+  it('preserves japaneseAdvice from cachedMessages when missing in currentMessages', () => {
+    const advice = {
+      status: 'needs_improvement' as const,
+      summaryEnglish: 'Improvement suggested',
+      issues: [],
+      checkedAt: 1234567,
+    };
+    const cachedMessages = [
+      [
+        {
+          messageId: 'user-1',
+          text: 'Konnichiwa',
+          metadata: {
+            japaneseAdvice: advice,
+          },
+        } as unknown as TMessage,
+      ],
+    ];
+
+    const finalMessages: TMessage[] = [
+      {
+        messageId: 'user-1',
+        text: 'Konnichiwa',
+      } as unknown as TMessage,
+    ];
+
+    const result = preserveMessageMetadataAndFiles({
+      finalMessages,
+      currentMessages: [],
+      cachedMessages,
+    });
+
+    expect(result[0].metadata?.japaneseAdvice).toEqual(advice);
   });
 });

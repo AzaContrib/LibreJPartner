@@ -87,8 +87,9 @@ export const useJapaneseAdviceMutation = (
   return useMutation(
     (payload: t.TJapaneseAdviceRequest) => dataService.requestJapaneseAdvice(payload),
     {
-      onSuccess: ({ messageId, advice }) => {
-        queryClient.setQueryData<t.TMessage[]>([QueryKeys.messages, conversationId], (messages) =>
+      onSuccess: ({ messageId, advice, conversationId: responseConvoId }, variables) => {
+        const targetConvoId = responseConvoId || variables.conversationId || conversationId;
+        const updateMessageAdvice = (messages?: t.TMessage[]) =>
           messages?.map((message) =>
             message.messageId === messageId
               ? {
@@ -99,8 +100,18 @@ export const useJapaneseAdviceMutation = (
                   },
                 }
               : message,
-          ),
+          );
+
+        queryClient.setQueryData<t.TMessage[]>(
+          [QueryKeys.messages, targetConvoId],
+          updateMessageAdvice,
         );
+        if (targetConvoId !== Constants.NEW_CONVO) {
+          queryClient.setQueryData<t.TMessage[]>(
+            [QueryKeys.messages, Constants.NEW_CONVO],
+            updateMessageAdvice,
+          );
+        }
       },
     },
   );

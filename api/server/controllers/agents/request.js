@@ -48,6 +48,7 @@ const {
   getFailedTurnTraceFields,
   resolveFailedTurnContent,
   runJapaneseAdvisor,
+  buildAdvisorHistory,
   JAPANESE_ADVICE_EVENT,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
@@ -2148,20 +2149,19 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
 
     const ADVICE_HISTORY_LIMIT = 8;
 
-    /** Recent turns before the current message, oldest first, for advisor
-     *  context. Messages saved by this request are excluded by messageId. */
+    /** Recent turns before the current message along its parentMessageId
+     *  ancestry chain, oldest first, for advisor context. Edit revisions and
+     *  unrelated branches are excluded. */
     const getAdvisorHistory = async (userMsg) => {
       const prior = await getMessages(
         { conversationId, user: userId, messageId: { $ne: userMsg.messageId } },
-        'text isCreatedByUser sender',
+        'messageId parentMessageId text isCreatedByUser sender content',
       );
-      const usable = prior
-        .filter((msg) => typeof msg.text === 'string' && msg.text.trim().length > 0)
-        .slice(-ADVICE_HISTORY_LIMIT);
-      return usable.map((msg) => ({
-        role: msg.isCreatedByUser === true ? 'user' : 'assistant',
-        text: msg.text,
-      }));
+      return buildAdvisorHistory({
+        messages: prior,
+        parentMessageId: userMsg.parentMessageId,
+        limit: ADVICE_HISTORY_LIMIT,
+      });
     };
 
     const startJapaneseAdvice = async (userMsg) => {
@@ -3129,7 +3129,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         const jobWasReplaced = !currentJob || currentJob.createdAt !== jobCreatedAt;
 
         if (!jobWasReplaced && japaneseAdvicePersistPromise) {
-          await Promise.race([japaneseAdvicePersistPromise, wait(1200)]);
+          await Promise.race([japaneseAdvicePersistPromise, wait(15000)]);
         }
 
         if (jobWasReplaced) {

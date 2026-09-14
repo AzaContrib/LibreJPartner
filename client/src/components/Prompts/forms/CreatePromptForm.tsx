@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { FileText } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useForm, Controller, FormProvider } from 'react-hook-form';
+import { Button, Spinner, TextareaAutosize, Input, useMediaQuery } from '@librechat/client';
 import {
   LocalStorageKeys,
   PermissionTypes,
@@ -9,8 +10,7 @@ import {
   type TCreatePrompt,
   type TJapaneseLearningProfile,
 } from 'librechat-data-provider';
-import { Button, Spinner, TextareaAutosize, Input, useMediaQuery } from '@librechat/client';
-import JapaneseSettings, { defaultJapaneseLearningProfile } from '~/components/Japanese/Settings';
+import { defaultJapaneseLearningProfile } from '~/components/Japanese/Settings';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import VariablesDropdown from '../editor/VariablesDropdown';
 import CategorySelector from '../fields/CategorySelector';

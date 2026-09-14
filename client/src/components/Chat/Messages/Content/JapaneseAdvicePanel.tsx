@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
+import { useParams } from 'react-router-dom';
+import { Constants } from 'librechat-data-provider';
 import { ChevronDown, Languages, RefreshCw } from 'lucide-react';
 import type { TMessage, TJapaneseAdvice } from 'librechat-data-provider';
 import { useJapaneseAdviceMutation } from '~/data-provider';
-import { cn } from '~/utils';
 import { useLocalize } from '~/hooks';
+import { cn } from '~/utils';
 
 function shouldRenderAdvice(advice?: TJapaneseAdvice): advice is TJapaneseAdvice {
   return !!advice && advice.status !== 'skipped';
@@ -11,9 +13,13 @@ function shouldRenderAdvice(advice?: TJapaneseAdvice): advice is TJapaneseAdvice
 
 export default function JapaneseAdvicePanel({ message }: { message: TMessage }) {
   const localize = useLocalize();
+  const { conversationId: paramConvoId } = useParams();
   const advice = message.metadata?.japaneseAdvice;
   const [open, setOpen] = useState(advice?.status === 'needs_improvement');
-  const conversationId = message.conversationId ?? '';
+  const conversationId =
+    message.conversationId && message.conversationId !== Constants.NEW_CONVO
+      ? message.conversationId
+      : (paramConvoId ?? message.conversationId ?? '');
   const mutation = useJapaneseAdviceMutation(conversationId);
 
   useEffect(() => {

@@ -12,6 +12,7 @@ import {
   tMessageSchema,
   tConvoUpdateSchema,
   isAssistantsEndpoint,
+  dataService,
 } from 'librechat-data-provider';
 import type {
   TMessage,
@@ -87,12 +88,55 @@ function isJapaneseAdvisorEnabled(
   return profile?.enabled === true && profile.advisorEnabled !== false;
 }
 
-function hasJapaneseAdvice(messages: TMessage[] | undefined, messageId: string): boolean {
+export function hasJapaneseAdvice(messages: TMessage[] | undefined, messageId: string): boolean {
   return (
     messages?.some(
       (message) => message.messageId === messageId && message.metadata?.japaneseAdvice != null,
     ) === true
   );
+}
+
+export function preserveMessageMetadataAndFiles({
+  finalMessages,
+  currentMessages,
+  cachedMessages = [],
+}: {
+  finalMessages: TMessage[];
+  currentMessages?: TMessage[] | null;
+  cachedMessages?: (TMessage[] | undefined | null)[];
+}): TMessage[] {
+  if (finalMessages.length === 0) {
+    return finalMessages;
+  }
+
+  const currentMsgMap = new Map((currentMessages ?? []).map((m) => [m.messageId, m]));
+  const allCached = cachedMessages.flatMap((list) => list ?? []);
+  const cachedMsgMap = new Map(allCached.map((m) => [m.messageId, m]));
+
+  return finalMessages.map((msg) => {
+    const sourceMsg = currentMsgMap.get(msg.messageId) ?? cachedMsgMap.get(msg.messageId);
+    if (!sourceMsg) {
+      return msg;
+    }
+
+    let updatedMsg = msg;
+    if (msg.files == null && sourceMsg.files) {
+      updatedMsg = { ...updatedMsg, files: sourceMsg.files };
+    }
+
+    const existingAdvice = sourceMsg.metadata?.japaneseAdvice;
+    if (existingAdvice != null && updatedMsg.metadata?.japaneseAdvice == null) {
+      updatedMsg = {
+        ...updatedMsg,
+        metadata: {
+          ...(updatedMsg.metadata ?? {}),
+          japaneseAdvice: existingAdvice,
+        },
+      };
+    }
+
+    return updatedMsg;
+  });
 }
 
 export const buildCreatedInitialResponse = ({
@@ -350,7 +394,7 @@ export default function useEventHandlers({
   setConversation,
   setIsSubmitting,
   newConversation,
-  runIndex = 0,
+  runIndex: _runIndex = 0,
   setShowStopButton,
 }: EventHandlerParams) {
   const queryClient = useQueryClient();
@@ -722,12 +766,25 @@ export default function useEventHandlers({
       const currentMessages = getMessages();
       if (currentMessages?.some((message) => message.messageId === messageId)) {
         setMessages(updateMessageAdvice(currentMessages) ?? currentMessages);
+      } else {
+        const cachedMessages =
+          queryClient.getQueryData<TMessage[]>([QueryKeys.messages, conversationId]) ??
+          queryClient.getQueryData<TMessage[]>([QueryKeys.messages, Constants.NEW_CONVO]);
+        if (cachedMessages?.some((message) => message.messageId === messageId)) {
+          setMessages(updateMessageAdvice(cachedMessages) ?? cachedMessages);
+        }
       }
 
       queryClient.setQueryData<TMessage[]>(
         [QueryKeys.messages, conversationId],
         updateMessageAdvice,
       );
+      if (conversationId !== Constants.NEW_CONVO) {
+        queryClient.setQueryData<TMessage[]>(
+          [QueryKeys.messages, Constants.NEW_CONVO],
+          updateMessageAdvice,
+        );
+      }
     },
     [getMessages, queryClient, setMessages],
   );
@@ -745,7 +802,7 @@ export default function useEventHandlers({
       }
 
       for (const delay of JAPANESE_ADVICE_REFRESH_DELAYS) {
-        const timer = setTimeout(() => {
+        const timer = setTimeout(async () => {
           japaneseAdviceRefreshTimersRef.current = japaneseAdviceRefreshTimersRef.current.filter(
             (currentTimer) => currentTimer !== timer,
           );
@@ -758,12 +815,66 @@ export default function useEventHandlers({
             return;
           }
 
+          if (conversationId !== Constants.NEW_CONVO) {
+            const cachedNew = queryClient.getQueryData<TMessage[]>([
+              QueryKeys.messages,
+              Constants.NEW_CONVO,
+            ]);
+            if (hasJapaneseAdvice(cachedNew, messageId)) {
+              return;
+            }
+          }
+
+          try {
+            const fetched = await dataService.getMessagesByConvoId(conversationId);
+            if (fetched && hasJapaneseAdvice(fetched, messageId)) {
+              const targetAdvice = fetched.find((m) => m.messageId === messageId)?.metadata
+                ?.japaneseAdvice;
+              if (targetAdvice) {
+                const updateMessageAdvice = (messages?: TMessage[]) =>
+                  messages?.map((message) =>
+                    message.messageId === messageId
+                      ? {
+                          ...message,
+                          metadata: {
+                            ...(message.metadata ?? {}),
+                            japaneseAdvice: targetAdvice,
+                          },
+                        }
+                      : message,
+                  );
+
+                queryClient.setQueryData<TMessage[]>(
+                  [QueryKeys.messages, conversationId],
+                  updateMessageAdvice,
+                );
+                if (conversationId !== Constants.NEW_CONVO) {
+                  queryClient.setQueryData<TMessage[]>(
+                    [QueryKeys.messages, Constants.NEW_CONVO],
+                    updateMessageAdvice,
+                  );
+                }
+
+                const currentMessages = getMessages();
+                if (currentMessages?.some((message) => message.messageId === messageId)) {
+                  setMessages(updateMessageAdvice(currentMessages) ?? currentMessages);
+                }
+                return;
+              }
+            }
+          } catch {
+            // Failed background refresh will fall back to invalidateQueries below
+          }
+
           queryClient.invalidateQueries([QueryKeys.messages, conversationId]);
+          if (conversationId !== Constants.NEW_CONVO) {
+            queryClient.invalidateQueries([QueryKeys.messages, Constants.NEW_CONVO]);
+          }
         }, delay);
         japaneseAdviceRefreshTimersRef.current.push(timer);
       }
     },
-    [queryClient],
+    [getMessages, queryClient, setMessages],
   );
 
   const finalHandler = useCallback(
@@ -896,24 +1007,32 @@ export default function useEventHandlers({
           finalMessages = [...messages, requestMessage, responseMessage];
         }
 
-        /* Preserve files from current messages when server response lacks them */
+        /* Preserve files and metadata (including japaneseAdvice) from current messages when server response lacks them */
         if (finalMessages.length > 0) {
-          const currentMsgMap = new Map(
-            currentMessages
-              .filter((m) => m.files && m.files.length > 0)
-              .map((m) => [m.messageId, m.files]),
-          );
-          for (let i = 0; i < finalMessages.length; i++) {
-            const msg = finalMessages[i];
-            const preservedFiles = currentMsgMap.get(msg.messageId);
-            if (msg.files == null && preservedFiles) {
-              finalMessages[i] = { ...msg, files: preservedFiles };
-            }
-          }
+          const cachedConvoMsgs = queryClient.getQueryData<TMessage[]>([
+            QueryKeys.messages,
+            conversation.conversationId,
+          ]);
+          const cachedNewMsgs = queryClient.getQueryData<TMessage[]>([
+            QueryKeys.messages,
+            Constants.NEW_CONVO,
+          ]);
+
+          finalMessages = preserveMessageMetadataAndFiles({
+            finalMessages,
+            currentMessages,
+            cachedMessages: [cachedConvoMsgs, cachedNewMsgs],
+          });
         }
 
         if (finalMessages.length > 0) {
           setFinalMessages(conversation.conversationId, finalMessages);
+          if (conversation.conversationId !== Constants.NEW_CONVO) {
+            queryClient.setQueryData<TMessage[]>(
+              [QueryKeys.messages, Constants.NEW_CONVO],
+              finalMessages,
+            );
+          }
         } else if (
           isAssistantsEndpoint(submissionConvo.endpoint) &&
           (!submissionConvo.conversationId ||

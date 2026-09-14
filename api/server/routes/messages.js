@@ -21,6 +21,7 @@ const {
   createContentFilter,
   extractStoredMessageContent,
   runJapaneseAdvisor,
+  buildAdvisorHistory,
   extractFeedbackContent,
   assertStoredMessageMutationAllowed,
   assertChatMutationAllowed,
@@ -829,15 +830,13 @@ router.post('/:conversationId/:messageId/japanese-advice', validateMessageReq, a
     const agentContext = await resolveAdvisorAgentContext(conversation);
     const priorMessages = await db.getMessages(
       { conversationId, user: req.user.id, messageId: { $ne: messageId } },
-      'text isCreatedByUser',
+      'messageId parentMessageId text isCreatedByUser sender content',
     );
-    const history = priorMessages
-      .filter((msg) => typeof msg.text === 'string' && msg.text.trim().length > 0)
-      .slice(-8)
-      .map((msg) => ({
-        role: msg.isCreatedByUser === true ? 'user' : 'assistant',
-        text: msg.text,
-      }));
+    const history = buildAdvisorHistory({
+      messages: priorMessages,
+      parentMessageId: message.parentMessageId,
+      limit: 8,
+    });
     const advice = await runJapaneseAdvisor({
       text: message.text ?? '',
       profile: parsedProfile.data,

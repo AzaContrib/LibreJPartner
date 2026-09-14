@@ -1,12 +1,17 @@
-import { Providers, initializeModel } from '@librechat/agents';
-import type { ClientOptions } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
 import { EModelEndpoint } from 'librechat-data-provider';
-import type { Agent, TJapaneseAdvice, TJapaneseLearningProfile, TJapaneseLearningRegister } from 'librechat-data-provider';
+import { Providers, initializeModel } from '@librechat/agents';
+import { HumanMessage } from '@librechat/agents/langchain/messages';
 import { japaneseAdviceSchema, japaneseLearningProfileSchema } from 'librechat-data-provider';
+import type {
+  Agent,
+  TJapaneseAdvice,
+  TJapaneseLearningProfile,
+  TJapaneseLearningRegister,
+} from 'librechat-data-provider';
+import type { ClientOptions } from '@librechat/agents';
 import type { ServerRequest, EndpointDbMethods } from '~/types';
 import { getProviderConfig } from '~/endpoints/config/providers';
-import { HumanMessage } from '@librechat/agents/langchain/messages';
 
 export const JAPANESE_ADVICE_EVENT = 'japanese_advice';
 
@@ -15,6 +20,20 @@ const JAPANESE_TEXT_PATTERN = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff66-\u
 /** The subset of the current chat's agent the advisor needs: its provider
  *  (SDK-level), endpoint (librechat.yaml entry holding credentials), and model. */
 type AdvisorAgentContext = Pick<Agent, 'provider' | 'endpoint' | 'model' | 'model_parameters'>;
+
+export type AdvisorHistoryTurn = {
+  role: 'user' | 'assistant';
+  text: string;
+};
+
+export type MessageForHistory = {
+  messageId?: string;
+  id?: string;
+  parentMessageId?: string | null;
+  text?: string;
+  content?: unknown;
+  isCreatedByUser?: boolean;
+};
 
 export type RunJapaneseAdvisorParams = {
   text: string;
@@ -31,7 +50,7 @@ export type RunJapaneseAdvisorParams = {
   /** Recent conversation turns before the learner message, oldest first.
    *  Context only — gives the advisor enough to disambiguate references
    *  (quotes, follow-ups) without pulling the advisor into the chat. */
-  history?: Array<{ role: 'user' | 'assistant'; text: string }> | null;
+  history?: AdvisorHistoryTurn[] | null;
 };
 
 type AdvisorRequestContext = {
@@ -86,9 +105,7 @@ async function resolveClientOptions({
   const clientOptions = {
     ...options.llmConfig,
     model,
-    ...(options.configOptions != null
-      ? { configuration: options.configOptions }
-      : {}),
+    ...(options.configOptions != null ? { configuration: options.configOptions } : {}),
   } as ClientOptions;
 
   return { provider, model, clientOptions };
@@ -196,6 +213,78 @@ function buildRegisterInstruction(profile: TJapaneseLearningProfile): string {
   return 'Target register: infer from the partner role. A close friend role should prefer casual speech; a supervisor or mentor role should prefer polite or formal speech.';
 }
 
+/**
+ * Walks up the parentMessageId chain from parentMessageId so the advisor
+ * receives only the active branch preceding the current message, excluding
+ * any edit history, sibling branches, or descendant turns.
+ */
+export function buildAdvisorHistory({
+  messages,
+  parentMessageId,
+  limit = 8,
+}: {
+  messages?: MessageForHistory[] | null;
+  parentMessageId?: string | null;
+  limit?: number;
+}): AdvisorHistoryTurn[] {
+  if (!messages || messages.length === 0 || !parentMessageId) {
+    return [];
+  }
+
+  const messagesById = new Map<string, MessageForHistory>();
+  for (const msg of messages) {
+    const id = msg.messageId ?? msg.id;
+    if (id) {
+      messagesById.set(id, msg);
+    }
+  }
+
+  const visited = new Set<string>();
+  const turns: AdvisorHistoryTurn[] = [];
+  let currentId: string | null | undefined = parentMessageId;
+
+  while (
+    currentId &&
+    currentId !== '00000000-0000-0000-0000-000000000000' &&
+    !visited.has(currentId)
+  ) {
+    visited.add(currentId);
+    const msg = messagesById.get(currentId);
+    if (!msg) {
+      break;
+    }
+
+    let text = typeof msg.text === 'string' ? msg.text.trim() : '';
+    if (!text && Array.isArray(msg.content)) {
+      text = msg.content
+        .map((part) =>
+          part != null &&
+          typeof part === 'object' &&
+          typeof (part as { text?: string }).text === 'string'
+            ? (part as { text: string }).text
+            : '',
+        )
+        .join('')
+        .trim();
+    }
+
+    if (text.length > 0) {
+      turns.push({
+        role: msg.isCreatedByUser === true ? 'user' : 'assistant',
+        text,
+      });
+      if (turns.length >= limit) {
+        break;
+      }
+    }
+
+    currentId = msg.parentMessageId;
+  }
+
+  turns.reverse();
+  return turns;
+}
+
 const MAX_HISTORY_TURNS = 8;
 const MAX_HISTORY_CHARS_PER_TURN = 500;
 
@@ -236,7 +325,7 @@ function buildPrompt(
     'Analyze only the learner message below. Do not answer the learner conversationally.',
     ...(history != null && history.length > 0
       ? [
-          'The conversation history is reference material: use it to resolve references and quotations in the learner message, never to judge the partner\'s own Japanese or to change the register of the learner message.',
+          "The conversation history is reference material: use it to resolve references and quotations in the learner message, never to judge the partner's own Japanese or to change the register of the learner message.",
         ]
       : []),
     'Give feedback in English. Keep explanations concise and practical.',
