@@ -104,6 +104,8 @@ export * from './langfuse';
 export * from './traces';
 /* Insights */
 export * from './insights';
+/* Japanese learning */
+export * from './japanese';
 /* Cache */
 export * from './cache';
 /* Cluster */

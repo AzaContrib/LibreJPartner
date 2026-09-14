@@ -61,6 +61,7 @@ export default function useSSE(
     contentHandler,
     createdHandler,
     titleHandler,
+    japaneseAdviceHandler,
     attachmentHandler,
     abortConversation,
     cancelPendingDeltaFlush,
@@ -152,6 +153,8 @@ export default function useSSE(
         createdHandler(data, { ...submission, userMessage } as EventSubmission);
       } else if (data.event === 'title') {
         titleHandler(data);
+      } else if (data.event === 'japanese_advice') {
+        japaneseAdviceHandler(data);
       } else if (data.event === UsageEvents.ON_CONTEXT_USAGE) {
         contextHandler(data.data, { ...submission, userMessage });
       } else if (data.event === UsageEvents.ON_TOKEN_USAGE) {

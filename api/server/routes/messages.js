@@ -5,6 +5,8 @@ const {
   ContentTypes,
   feedbackSchema,
   isAssistantsEndpoint,
+  japaneseLearningProfileSchema,
+  parseEphemeralAgentId,
   stripReasoningLabelMetadata,
 } = require('librechat-data-provider');
 const {
@@ -17,8 +19,9 @@ const {
   CHILD_THREAD_READ_ONLY_ERROR,
   isSubagentThreadWriteBlocked,
   createContentFilter,
-  extractFeedbackContent,
   extractStoredMessageContent,
+  runJapaneseAdvisor,
+  extractFeedbackContent,
   assertStoredMessageMutationAllowed,
   assertChatMutationAllowed,
   assertStoredMessageBranchAllowed,
@@ -761,6 +764,98 @@ router.delete('/:conversationId/:messageId', validateMessageReq, async (req, res
   } catch (error) {
     logger.error('Error deleting message:', error);
     res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+/**
+ * Reconstructs the main chat's provider context for the advisor from the
+ * persisted conversation: `model` and `endpoint` are saved on the convo row;
+ * for agent chats the ephemeral id encodes the original endpoint and model,
+ * while a persisted `agent_id` names the DB agent (provider lives on the
+ * agent document). Returns null when the context is unrecoverable — the
+ * advisor then reports a clean skip instead of erroring.
+ */
+async function resolveAdvisorAgentContext(conversation) {
+  if (!conversation) {
+    return null;
+  }
+
+  const endpoint = conversation.endpoint;
+  const model = conversation.model;
+  const agentId = conversation.agent_id;
+
+  if (isAssistantsEndpoint(endpoint)) {
+    return null;
+  }
+
+  if (agentId && !parseEphemeralAgentId(agentId)) {
+    try {
+      const agent = await db.getAgent({ id: agentId });
+      if (agent) {
+        return { provider: agent.provider, endpoint: agent.provider, model: agent.model };
+      }
+    } catch (error) {
+      logger.warn('[japanese-advice] Failed to load agent for advisor context', error);
+      return null;
+    }
+  }
+
+  const ephemeral = agentId ? parseEphemeralAgentId(agentId) : undefined;
+  return {
+    provider: ephemeral?.endpoint ?? endpoint,
+    endpoint: ephemeral?.endpoint ?? endpoint,
+    model: ephemeral?.model ?? model,
+  };
+}
+
+router.post('/:conversationId/:messageId/japanese-advice', validateMessageReq, async (req, res) => {
+  try {
+    const { conversationId, messageId } = req.params;
+    const message = await db.getMessage({ user: req.user.id, messageId });
+    if (!message || message.conversationId !== conversationId) {
+      return res.status(404).json({ error: 'Message not found' });
+    }
+    if (message.isCreatedByUser !== true) {
+      return res.status(400).json({ error: 'Japanese advice is only available for user messages' });
+    }
+
+    const conversation = await db.getConvo(req.user.id, conversationId);
+    const rawProfile = req.body?.japaneseLearning ?? conversation?.japaneseLearning ?? {};
+    const parsedProfile = japaneseLearningProfileSchema.safeParse(rawProfile);
+    if (!parsedProfile.success) {
+      return res.status(400).json({ error: 'japaneseLearning is invalid' });
+    }
+
+    const agentContext = await resolveAdvisorAgentContext(conversation);
+    const priorMessages = await db.getMessages(
+      { conversationId, user: req.user.id, messageId: { $ne: messageId } },
+      'text isCreatedByUser',
+    );
+    const history = priorMessages
+      .filter((msg) => typeof msg.text === 'string' && msg.text.trim().length > 0)
+      .slice(-8)
+      .map((msg) => ({
+        role: msg.isCreatedByUser === true ? 'user' : 'assistant',
+        text: msg.text,
+      }));
+    const advice = await runJapaneseAdvisor({
+      text: message.text ?? '',
+      profile: parsedProfile.data,
+      req,
+      agent: agentContext,
+      db,
+      history,
+    });
+
+    await db.updateMessageJapaneseAdvice(req.user.id, { messageId, advice });
+    res.status(200).json({
+      conversationId,
+      messageId,
+      advice,
+    });
+  } catch (error) {
+    logger.error('Error checking Japanese advice:', error);
+    res.status(500).json({ error: 'Failed to check Japanese advice' });
   }
 });
 

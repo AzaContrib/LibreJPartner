@@ -1,8 +1,9 @@
 import type {
-  CodeApprovalMode,
-  CodeEnvironmentMode,
   CodeWorkspaceSelection,
+  TJapaneseLearningProfile,
   TSubagentThreadLineage,
+  CodeEnvironmentMode,
+  CodeApprovalMode,
 } from 'librechat-data-provider';
 import type { Document, Types } from 'mongoose';
 import type { ICompactionSemanticIndexProjection } from './compaction';
@@ -326,6 +327,7 @@ export interface IConversation extends Document {
   verbosity?: string;
   useResponsesApi?: boolean;
   web_search?: boolean;
+  japaneseLearning?: TJapaneseLearningProfile;
   url_context?: boolean;
   disableStreaming?: boolean;
   fileTokenLimit?: number;

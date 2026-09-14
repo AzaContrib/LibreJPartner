@@ -69,6 +69,7 @@ import EditBadges from './EditBadges';
 import BadgeRow from './BadgeRow';
 import Mention from './Mention';
 import store from '~/store';
+import JapaneseLearningButton from './JapaneseLearningButton';
 
 interface ChatFormProps {
   index: number;
@@ -860,6 +861,7 @@ const ChatForm = memo(function ChatForm({
                 {index === 0 && conversationId != null && (
                   <PendingToolApprovalButton conversationId={conversationId} />
                 )}
+                <JapaneseLearningButton conversation={conversation} disabled={disableInputs} />
                 <div className="grow" />
                 <TokenUsage index={index} conversation={conversation} isSubmitting={isSubmitting} />
                 {SpeechToText && (
@@ -967,6 +969,7 @@ function ChatFormWrapper({
       conversation?.codeApprovalMode,
       conversation?.codeEnvironmentMode,
       conversation?.codeWorkspaces,
+      conversation?.japaneseLearning,
       hasMessages,
     ],
   );

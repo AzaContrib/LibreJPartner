@@ -2,8 +2,15 @@ import { useEffect } from 'react';
 import { FileText } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useForm, Controller, FormProvider } from 'react-hook-form';
-import { LocalStorageKeys, PermissionTypes, Permissions } from 'librechat-data-provider';
+import {
+  LocalStorageKeys,
+  PermissionTypes,
+  Permissions,
+  type TCreatePrompt,
+  type TJapaneseLearningProfile,
+} from 'librechat-data-provider';
 import { Button, Spinner, TextareaAutosize, Input, useMediaQuery } from '@librechat/client';
+import JapaneseSettings, { defaultJapaneseLearningProfile } from '~/components/Japanese/Settings';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import VariablesDropdown from '../editor/VariablesDropdown';
 import CategorySelector from '../fields/CategorySelector';
@@ -16,6 +23,7 @@ import Command from '../fields/Command';
 import { cn } from '~/utils';
 
 type CreateFormValues = {
+  japaneseLearning: TJapaneseLearningProfile;
   name: string;
   prompt: string;
   type: 'text' | 'chat';
@@ -31,6 +39,7 @@ const defaultPrompt: CreateFormValues = {
   category: '',
   oneliner: undefined,
   command: undefined,
+  japaneseLearning: defaultJapaneseLearningProfile,
 };
 
 const CreatePromptForm = ({
@@ -65,10 +74,11 @@ const CreatePromptForm = ({
     };
   }, [hasAccess, navigate, onSuccess]);
 
-  const methods = useForm({
+  const methods = useForm<CreateFormValues>({
     defaultValues: {
       ...defaultValues,
       category: localStorage.getItem(LocalStorageKeys.LAST_PROMPT_CATEGORY) ?? '',
+      japaneseLearning: defaultValues.japaneseLearning ?? defaultJapaneseLearningProfile,
     },
   });
 
@@ -97,11 +107,8 @@ const CreatePromptForm = ({
   const labelBgClassName = isDialog ? 'bg-surface-primary' : 'bg-presentation';
 
   const onSubmit = (data: CreateFormValues) => {
-    const { name, category, oneliner, command, ...rest } = data;
-    const groupData = { name, category } as Pick<
-      CreateFormValues,
-      'name' | 'category' | 'oneliner' | 'command'
-    >;
+    const { name, category, oneliner, command, japaneseLearning, ...rest } = data;
+    const groupData: NonNullable<TCreatePrompt['group']> = { name, category, japaneseLearning };
     if ((oneliner?.length ?? 0) > 0) {
       groupData.oneliner = oneliner;
     }

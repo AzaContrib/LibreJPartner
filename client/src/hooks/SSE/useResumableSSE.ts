@@ -1214,6 +1214,7 @@ export default function useResumableSSE(
     contentHandler,
     createdHandler,
     titleHandler,
+    japaneseAdviceHandler,
     syncStepMessage,
     prunePtcTraces,
     attachmentHandler,
@@ -2132,6 +2133,11 @@ export default function useResumableSSE(
             return;
           }
 
+          if (data.event === 'japanese_advice') {
+            japaneseAdviceHandler(data);
+            return;
+          }
+
           if (data.event === UsageEvents.ON_CONTEXT_USAGE) {
             contextHandler(data.data, { ...currentSubmission, userMessage });
             return;
@@ -2422,6 +2428,8 @@ export default function useResumableSSE(
                 }
                 if (replayEvent.event === UsageEvents.ON_CONTEXT_USAGE) {
                   contextHandler(replayEvent.data, resumeSubmission);
+                } else if (replayEvent.event === 'japanese_advice') {
+                  japaneseAdviceHandler(replayEvent);
                 } else if (replayEvent.event === UsageEvents.ON_TOKEN_USAGE) {
                   usageHandler(replayEvent.data, resumeSubmission);
                 } else if (replayEvent.event === ApprovalEvents.ON_PENDING_ACTION) {
@@ -2455,6 +2463,8 @@ export default function useResumableSSE(
               for (const pendingEvent of data.pendingEvents) {
                 if (pendingEvent.event === 'title') {
                   titleHandler(pendingEvent);
+                } else if (pendingEvent.event === 'japanese_advice') {
+                  japaneseAdviceHandler(pendingEvent);
                 } else if (pendingEvent.event === UsageEvents.ON_CONTEXT_USAGE) {
                   contextHandler(pendingEvent.data, resumeSubmission);
                 } else if (pendingEvent.event === UsageEvents.ON_TOKEN_USAGE) {
@@ -3762,6 +3772,7 @@ export default function useResumableSSE(
       createdHandler,
       attachmentHandler,
       titleHandler,
+      japaneseAdviceHandler,
       stepHandler,
       contentHandler,
       resetContentHandler,

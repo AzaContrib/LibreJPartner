@@ -1,6 +1,6 @@
 import { HITL_MESSAGE_FILTER_FIELDS, RetentionMode } from 'librechat-data-provider';
+import type { UserSubmittedMessageFieldPath, TJapaneseAdvice } from 'librechat-data-provider';
 import type { DeleteResult, FilterQuery, Model, Types, UpdateQuery } from 'mongoose';
-import type { UserSubmittedMessageFieldPath } from 'librechat-data-provider';
 import type { SearchParams } from 'meilisearch';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 import type { AppConfig, IConversation, IMessage } from '~/types';
@@ -763,6 +763,10 @@ export interface MessageMethods {
     message: Partial<IMessage> & { newMessageId?: string },
     metadata?: { context?: string },
   ): Promise<Partial<IMessage>>;
+  updateMessageJapaneseAdvice(
+    userId: string,
+    params: { messageId: string; advice: TJapaneseAdvice },
+  ): Promise<Pick<IMessage, 'messageId' | 'conversationId' | 'metadata'>>;
   claimSubagentTaskResult(params: {
     userId: string;
     conversationId: string;
@@ -1942,6 +1946,48 @@ export function createMessageMethods(mongoose: typeof import('mongoose')): Messa
       if (metadata?.context) {
         logger.info(`---\`updateMessage\` context: ${metadata.context}`);
       }
+      throw err;
+    }
+  }
+
+  async function updateMessageJapaneseAdvice(
+    userId: string,
+    { messageId, advice }: { messageId: string; advice: TJapaneseAdvice },
+  ) {
+    try {
+      const Message = mongoose.models.Message as Model<IMessage>;
+      /** Legacy rows may carry `metadata: null` (or omit the key). Seeding
+       *  the parent object first keeps `$set: {'metadata.japaneseAdvice': …}`
+       *  viable — the seed only matches rows that lack a usable metadata
+       *  object, so normal rows skip it entirely. */
+      const seeded = await Message.findOneAndUpdate(
+        {
+          messageId,
+          user: userId,
+          $or: [{ metadata: { $exists: false } }, { metadata: null }],
+        },
+        { $set: { metadata: {} } },
+      );
+      if (seeded === null && (await Message.exists({ messageId, user: userId })) === null) {
+        throw new Error('Message not found or user not authorized.');
+      }
+      const updatedMessage = await Message.findOneAndUpdate(
+        { messageId, user: userId },
+        { $set: { 'metadata.japaneseAdvice': advice } },
+        { new: true },
+      ).lean<Pick<IMessage, 'messageId' | 'conversationId' | 'metadata'>>();
+
+      if (!updatedMessage) {
+        throw new Error('Message not found or user not authorized.');
+      }
+
+      return {
+        messageId: updatedMessage.messageId,
+        conversationId: updatedMessage.conversationId,
+        metadata: updatedMessage.metadata,
+      };
+    } catch (err) {
+      logger.error('Error updating message Japanese advice:', err);
       throw err;
     }
   }
@@ -3595,6 +3641,7 @@ export function createMessageMethods(mongoose: typeof import('mongoose')): Messa
     updateToolCallResult,
     claimBackgroundToolResults,
     releaseBackgroundToolResultClaims,
+    updateMessageJapaneseAdvice,
     updateMessage,
     recordSubagentTaskControlReceipt,
     getSubagentTaskControlReceipt,
