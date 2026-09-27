@@ -1,25 +1,49 @@
 import { act, renderHook } from '@testing-library/react';
 import { useRecoilValue, useSetRecoilState } from 'recoil';
-import { useChatContext, useChatFormContext, useAddedChatContext } from '~/Providers';
 import { useGetLatestMessage } from '~/hooks/Messages/useLatestMessage';
+import { useChatFormContext, useAddedChatContext } from '~/Providers';
 import { useAuthContext } from '~/hooks/AuthContext';
 import useSubmitMessage from '../useSubmitMessage';
 
 const mockSetActivePrompt = jest.fn();
+const mockSetPendingPromptSubmission = jest.fn();
+const mockQueryClient = {
+  getQueryData: jest.fn(),
+  setQueryData: jest.fn(),
+  removeQueries: jest.fn(),
+};
+
+jest.mock('@tanstack/react-query', () => ({
+  ...jest.requireActual('@tanstack/react-query'),
+  useQueryClient: jest.fn(() => mockQueryClient),
+}));
+
+jest.mock('jotai', () => ({
+  ...jest.requireActual('jotai'),
+  useSetAtom: jest.fn(() => mockSetPendingPromptSubmission),
+}));
 
 jest.mock('recoil', () => ({
+  ...jest.requireActual('recoil'),
   useRecoilValue: jest.fn(),
   useSetRecoilState: jest.fn(),
 }));
 
 jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
   replaceSpecialVars: jest.fn(({ text }) => text),
 }));
 
+const mockUseChatContext = jest.fn();
+
 jest.mock('~/Providers', () => ({
-  useChatContext: jest.fn(),
+  useChatContext: () => mockUseChatContext(),
   useChatFormContext: jest.fn(),
   useAddedChatContext: jest.fn(),
+}));
+
+jest.mock('~/Providers/ChatContext', () => ({
+  useChatContext: () => mockUseChatContext(),
 }));
 
 jest.mock('~/hooks/AuthContext', () => ({
@@ -40,7 +64,6 @@ jest.mock('~/store', () => ({
 
 const mockUseRecoilValue = useRecoilValue as jest.Mock;
 const mockUseSetRecoilState = useSetRecoilState as jest.Mock;
-const mockUseChatContext = useChatContext as jest.Mock;
 const mockUseChatFormContext = useChatFormContext as jest.Mock;
 const mockUseAddedChatContext = useAddedChatContext as jest.Mock;
 const mockUseAuthContext = useAuthContext as jest.Mock;
@@ -51,6 +74,8 @@ describe('useSubmitMessage', () => {
   const reset = jest.fn();
   const setMessages = jest.fn();
   const getMessages = jest.fn();
+  const newConversation = jest.fn();
+  const setConversation = jest.fn();
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -66,6 +91,10 @@ describe('useSubmitMessage', () => {
       index: 0,
       getMessages,
       setMessages,
+      conversation: { conversationId: 'new' },
+      isSubmitting: false,
+      newConversation,
+      setConversation,
     });
   });
 
@@ -150,5 +179,152 @@ describe('useSubmitMessage', () => {
         overrideRecoverySteerId: 'source-steer',
       }),
     );
+  });
+
+  describe('submitPrompt', () => {
+    it('sets active prompt in composer without sending when autoSendPrompts is disabled', () => {
+      mockUseRecoilValue.mockReturnValue(false);
+      const { result } = renderHook(() => useSubmitMessage());
+
+      act(() => {
+        result.current.submitPrompt('Test prompt text');
+      });
+
+      expect(mockSetActivePrompt).toHaveBeenCalledWith('Test prompt text');
+      expect(ask).not.toHaveBeenCalled();
+      expect(newConversation).not.toHaveBeenCalled();
+      expect(mockSetPendingPromptSubmission).not.toHaveBeenCalled();
+    });
+
+    it('submits directly to current conversation when options.newConversation is false', () => {
+      mockUseRecoilValue.mockReturnValue(true);
+      mockUseChatContext.mockReturnValue({
+        ask,
+        index: 0,
+        getMessages,
+        setMessages,
+        conversation: { conversationId: 'existing-id' },
+        isSubmitting: false,
+        newConversation,
+        setConversation,
+      });
+
+      const { result } = renderHook(() => useSubmitMessage());
+
+      act(() => {
+        result.current.submitPrompt('Test prompt text', null, { newConversation: false });
+      });
+
+      expect(ask).toHaveBeenCalledWith(
+        expect.objectContaining({ text: 'Test prompt text' }),
+        expect.anything(),
+      );
+      expect(newConversation).not.toHaveBeenCalled();
+      expect(mockSetPendingPromptSubmission).not.toHaveBeenCalled();
+    });
+
+    it('submits immediately when on a clean new conversation and autoSendPrompts is enabled', () => {
+      mockUseRecoilValue.mockReturnValue(true);
+      getMessages.mockReturnValue([]);
+      mockUseChatContext.mockReturnValue({
+        ask,
+        index: 0,
+        getMessages,
+        setMessages,
+        conversation: { conversationId: 'new' },
+        isSubmitting: false,
+        newConversation,
+        setConversation,
+      });
+
+      const { result } = renderHook(() => useSubmitMessage());
+
+      act(() => {
+        result.current.submitPrompt('Test prompt text');
+      });
+
+      expect(ask).toHaveBeenCalledWith(
+        expect.objectContaining({ text: 'Test prompt text' }),
+        expect.anything(),
+      );
+      expect(newConversation).not.toHaveBeenCalled();
+      expect(mockSetPendingPromptSubmission).not.toHaveBeenCalled();
+    });
+
+    it('queues pending submission and calls newConversation when on an existing conversation', () => {
+      mockUseRecoilValue.mockReturnValue(true);
+      mockUseChatContext.mockReturnValue({
+        ask,
+        index: 0,
+        getMessages,
+        setMessages,
+        conversation: { conversationId: 'existing-id' },
+        isSubmitting: false,
+        newConversation,
+        setConversation,
+      });
+
+      const { result } = renderHook(() => useSubmitMessage());
+
+      act(() => {
+        result.current.submitPrompt('Test prompt text');
+      });
+
+      expect(mockSetPendingPromptSubmission).toHaveBeenCalledWith({
+        text: 'Test prompt text',
+        conversationOverrides: undefined,
+      });
+      expect(mockQueryClient.removeQueries).toHaveBeenCalled();
+      expect(newConversation).toHaveBeenCalledWith({ template: {} });
+      expect(ask).not.toHaveBeenCalled();
+    });
+
+    it('handles Japanese learning prompt profile and passes overrides', () => {
+      mockUseRecoilValue.mockReturnValue(true);
+      mockUseChatContext.mockReturnValue({
+        ask,
+        index: 0,
+        getMessages,
+        setMessages,
+        conversation: { conversationId: 'existing-id' },
+        isSubmitting: false,
+        newConversation,
+        setConversation,
+      });
+
+      const japaneseLearning = {
+        enabled: true,
+        learnerLevel: 'N3',
+        scenario: 'restaurant',
+      };
+      const expectedJapaneseLearning = {
+        enabled: true,
+        advisorEnabled: true,
+        learnerLevel: 'N3',
+        partnerRole: '',
+        targetRegister: 'auto',
+        scenario: 'restaurant',
+      };
+      const group = {
+        name: 'Japanese Practice',
+        productionPrompt: { prompt: 'Order food' },
+        command: 'order',
+        japaneseLearning,
+      };
+
+      const { result } = renderHook(() => useSubmitMessage());
+
+      act(() => {
+        result.current.submitPrompt('Order food', group as any);
+      });
+
+      expect(mockSetPendingPromptSubmission).toHaveBeenCalledWith({
+        text: 'Order food',
+        conversationOverrides: { japaneseLearning: expectedJapaneseLearning },
+      });
+      expect(newConversation).toHaveBeenCalledWith({
+        template: { japaneseLearning: expectedJapaneseLearning },
+      });
+    });
   });
 });

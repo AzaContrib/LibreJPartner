@@ -117,7 +117,7 @@ async function openPromptsPanel(page: Page) {
 }
 
 async function ensureAutoSendPrompts(page: Page) {
-  const autoSend = page.getByRole('button', { name: 'Send prompts on select' });
+  const autoSend = page.getByRole('button', { name: 'New conversation on select' });
   await expect(autoSend).toBeVisible();
   if ((await autoSend.getAttribute('aria-pressed')) !== 'true') {
     await autoSend.click();

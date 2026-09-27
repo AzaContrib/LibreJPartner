@@ -45,6 +45,7 @@ const PopoverContainer = memo(
             });
           }}
           group={variableGroup}
+          newConversation={false}
         />
       </>
     );
@@ -60,7 +61,11 @@ function PromptsCommand({
 }: {
   index: number;
   textAreaRef: React.MutableRefObject<HTMLTextAreaElement | null>;
-  submitPrompt: (textPrompt: string, group?: TPromptGroup | null) => void;
+  submitPrompt: (
+    textPrompt: string,
+    group?: TPromptGroup | null,
+    options?: { newConversation?: boolean },
+  ) => void;
 }) {
   const localize = useLocalize();
   const { mutate: recordUsage } = useRecordPromptUsage();
@@ -120,7 +125,7 @@ function PromptsCommand({
         setVariableDialogOpen(true);
         return;
       } else {
-        submitPrompt(group.productionPrompt?.prompt ?? '', group);
+        submitPrompt(group.productionPrompt?.prompt ?? '', group, { newConversation: false });
         if (group._id) {
           recordUsage(group._id);
         }

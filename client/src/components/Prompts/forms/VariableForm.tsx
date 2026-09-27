@@ -65,9 +65,11 @@ const parseFieldConfig = (variable: string): FieldConfig => {
 export default function VariableForm({
   group,
   onClose,
+  newConversation,
 }: {
   group: TPromptGroup;
   onClose: () => void;
+  newConversation?: boolean;
 }) {
   const localize = useLocalize();
   const { user } = useAuthContext();
@@ -135,7 +137,7 @@ export default function VariableForm({
       text = text.replace(regex, value);
     });
 
-    submitPrompt(text, group);
+    submitPrompt(text, group, { newConversation });
     if (group._id) {
       recordUsage.mutate(group._id);
     }

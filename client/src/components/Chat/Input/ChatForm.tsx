@@ -1,4 +1,5 @@
 import { memo, useRef, useMemo, useEffect, useState, useCallback } from 'react';
+import { useAtom } from 'jotai';
 import { useWatch } from 'react-hook-form';
 import { useRecoilState, useRecoilValue, useRecoilCallback } from 'recoil';
 import { Constants, isAssistantsEndpoint, isAgentsEndpoint } from 'librechat-data-provider';
@@ -41,6 +42,8 @@ import PendingManualSkillsChips from './PendingManualSkillsChips';
 import usePastedTextEdit from '~/hooks/Files/usePastedTextEdit';
 import useAskAnswerMode from '~/hooks/Input/useAskAnswerMode';
 import AskUserQuestionPopover from './AskUserQuestionPopover';
+import JapaneseLearningButton from './JapaneseLearningButton';
+import store, { pendingPromptSubmissionAtom } from '~/store';
 import InterruptSteerButton from './InterruptSteerButton';
 import PastedTextDialog from './Files/PastedTextDialog';
 import DuringRunSendButton from './DuringRunSendButton';
@@ -68,8 +71,6 @@ import SendButton from './SendButton';
 import EditBadges from './EditBadges';
 import BadgeRow from './BadgeRow';
 import Mention from './Mention';
-import store from '~/store';
-import JapaneseLearningButton from './JapaneseLearningButton';
 
 interface ChatFormProps {
   index: number;
@@ -299,6 +300,35 @@ const ChatForm = memo(function ChatForm({
   );
 
   const { submitMessage, submitPrompt } = useSubmitMessage();
+  const [pendingPromptSubmission, setPendingPromptSubmission] = useAtom(
+    pendingPromptSubmissionAtom,
+  );
+  const isHandlingPromptRef = useRef(false);
+
+  useEffect(() => {
+    if (
+      !pendingPromptSubmission ||
+      conversation?.conversationId !== Constants.NEW_CONVO ||
+      isSubmitting ||
+      isHandlingPromptRef.current
+    ) {
+      return;
+    }
+    isHandlingPromptRef.current = true;
+    const submission = pendingPromptSubmission;
+    setPendingPromptSubmission(null);
+    submitMessage(submission);
+    Promise.resolve().then(() => {
+      isHandlingPromptRef.current = false;
+    });
+  }, [
+    pendingPromptSubmission,
+    conversation?.conversationId,
+    isSubmitting,
+    submitMessage,
+    setPendingPromptSubmission,
+  ]);
+
   const codeWorkspace = useCodeWorkspace(conversation, addedConvo);
 
   /** Queued/steered sends carry their FULL submission context: explicit

@@ -1,6 +1,15 @@
 import { atom } from 'recoil';
+import { atom as jotaiAtom } from 'jotai';
+import type { TConversation } from 'librechat-data-provider';
 import { atomWithLocalStorage } from '~/store/utils';
 import { PromptsEditorMode } from '~/common';
+
+export type TPendingPromptSubmission = {
+  text: string;
+  conversationOverrides?: Partial<TConversation>;
+};
+
+export const pendingPromptSubmissionAtom = jotaiAtom<TPendingPromptSubmission | null>(null);
 
 // Static atoms without localStorage
 const staticAtoms = {

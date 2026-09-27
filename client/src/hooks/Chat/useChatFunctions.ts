@@ -304,6 +304,7 @@ export default function useChatFunctions({
       overrideRecoverySteerId,
       overrideExpectedPredecessorCreatedAt,
       overrideQueuedMessageOrigin,
+      conversationOverrides,
     } = {},
   ) => {
     text = text.trim();
@@ -326,6 +327,9 @@ export default function useChatFunctions({
     }
 
     const conversation = cloneDeep(immutableConversation);
+    if (conversation && conversationOverrides) {
+      Object.assign(conversation, conversationOverrides);
+    }
     const latestCodeApprovalMode = getConversation()?.codeApprovalMode;
     const codeApprovalMode =
       latestCodeApprovalMode != null && codeApprovalModes.includes(latestCodeApprovalMode)
