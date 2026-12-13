@@ -1,4 +1,35 @@
-import { buildAdvisorHistory, type MessageForHistory } from './service';
+import type { Agent } from 'librechat-data-provider';
+import type { EndpointDbMethods, ServerRequest } from '~/types';
+import { buildAdvisorHistory, runJapaneseAdvisor, type MessageForHistory } from './service';
+
+const mockInvoke = jest.fn();
+const mockInitializeModel = jest.fn(() => ({
+  withConfig: jest.fn(() => ({ invoke: mockInvoke })),
+}));
+
+/** Simulates a provider option transform: echoes `model_parameters` into
+ *  `llmConfig`, except reasoning models (here `gpt-5`), which strip
+ *  `temperature` because upstream only accepts the default value of 1. */
+const mockGetOptions = jest.fn(
+  async (params: { model_parameters?: { model?: string; temperature?: number } }) => {
+    const { model, temperature } = params.model_parameters ?? {};
+    return {
+      provider: 'openAI',
+      llmConfig: { model, ...(model === 'gpt-5' ? {} : { temperature }) },
+    };
+  },
+);
+
+jest.mock('@librechat/agents', () => ({
+  ...jest.requireActual('@librechat/agents'),
+  initializeModel: (...args: unknown[]) => mockInitializeModel(...(args as [])),
+}));
+jest.mock('~/endpoints/config/providers', () => ({
+  getProviderConfig: jest.fn(() => ({
+    getOptions: (params: unknown) =>
+      mockGetOptions(params as { model_parameters?: { model?: string; temperature?: number } }),
+  })),
+}));
 
 describe('buildAdvisorHistory', () => {
   it('returns empty array when messages or parentMessageId is missing', () => {
@@ -160,5 +191,83 @@ describe('buildAdvisorHistory', () => {
     });
 
     expect(result.length).toBe(2);
+  });
+});
+
+describe('runJapaneseAdvisor temperature', () => {
+  const okResponse = { content: '{"status":"ok","summaryEnglish":"Natural."}' };
+
+  function runFor(model: string) {
+    return runJapaneseAdvisor({
+      text: 'こんにちは、今日は元気ですか。',
+      profile: { enabled: true },
+      req: { config: {} } as unknown as ServerRequest,
+      agent: { provider: 'openAI', endpoint: 'openAI', model } as unknown as Agent,
+      db: {} as unknown as EndpointDbMethods,
+    });
+  }
+
+  function lastClientOptions() {
+    const calls = mockInitializeModel.mock.calls as unknown as Array<
+      [{ clientOptions: Record<string, unknown> }]
+    >;
+    return calls[calls.length - 1][0].clientOptions;
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockInvoke.mockResolvedValue(okResponse);
+  });
+
+  it('passes temperature through getOptions so models that accept it keep it', async () => {
+    const advice = await runFor('gpt-4o');
+
+    expect(advice.status).toBe('ok');
+    expect(mockGetOptions).toHaveBeenCalledWith(
+      expect.objectContaining({ model_parameters: { model: 'gpt-4o', temperature: 0.1 } }),
+    );
+    expect(lastClientOptions()).toMatchObject({
+      model: 'gpt-4o',
+      temperature: 0.1,
+      streaming: false,
+    });
+  });
+
+  it('does not re-add temperature a provider transform stripped for a reasoning model', async () => {
+    const advice = await runFor('gpt-5');
+
+    expect(advice.status).toBe('ok');
+    expect(lastClientOptions()).not.toHaveProperty('temperature');
+    expect(mockInitializeModel).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries once without temperature when the provider rejects it', async () => {
+    mockInvoke
+      .mockRejectedValueOnce(new Error("400 Unsupported value: 'temperature' must be 1."))
+      .mockResolvedValue(okResponse);
+
+    const advice = await runFor('some-custom-reasoning-model');
+
+    expect(advice.status).toBe('ok');
+    expect(mockInitializeModel).toHaveBeenCalledTimes(2);
+    expect(lastClientOptions()).not.toHaveProperty('temperature');
+  });
+
+  it('does not retry non-temperature errors', async () => {
+    mockInvoke.mockRejectedValue(new Error('upstream unavailable'));
+
+    const advice = await runFor('gpt-4o');
+
+    expect(advice.status).toBe('error');
+    expect(mockInitializeModel).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry a temperature error when no temperature was sent', async () => {
+    mockInvoke.mockRejectedValue(new Error("400 Unsupported value: 'temperature' must be 1."));
+
+    const advice = await runFor('gpt-5');
+
+    expect(advice.status).toBe('error');
+    expect(mockInitializeModel).toHaveBeenCalledTimes(1);
   });
 });

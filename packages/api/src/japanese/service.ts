@@ -67,6 +67,58 @@ function getAgentModel(agent: AdvisorAgentContext): string {
   return model.replace(/^models\//, '');
 }
 
+/** Low temperature keeps JSON verdicts deterministic. It is passed through
+ *  `getOptions` (see `resolveClientOptions`) rather than stamped on afterwards:
+ *  each provider's option transform strips sampling params the model rejects
+ *  (OpenAI reasoning models accept only the default temperature of 1, newer
+ *  Anthropic models omit sampling params entirely, Gemini Flash models drop
+ *  `temperature`), so forcing `0.1` post-transform reintroduces values the
+ *  transform deliberately removed and providers answer 400
+ *  `Unsupported value: 'temperature' must be 1`. */
+const ADVISOR_TEMPERATURE = 0.1;
+
+type TemperatureCarrier = {
+  temperature?: number;
+  modelKwargs?: Record<string, unknown>;
+  additionalModelRequestFields?: Record<string, unknown>;
+};
+
+function getSentTemperature(clientOptions: ClientOptions): unknown {
+  const carrier = clientOptions as TemperatureCarrier;
+  return (
+    carrier.temperature ??
+    carrier.modelKwargs?.temperature ??
+    carrier.additionalModelRequestFields?.temperature
+  );
+}
+
+function withoutTemperature(clientOptions: ClientOptions): ClientOptions {
+  const carrier = clientOptions as TemperatureCarrier;
+  const next: TemperatureCarrier = { ...carrier };
+  delete next.temperature;
+  if (next.modelKwargs?.temperature != null) {
+    next.modelKwargs = { ...next.modelKwargs };
+    delete next.modelKwargs.temperature;
+  }
+  if (next.additionalModelRequestFields?.temperature != null) {
+    next.additionalModelRequestFields = { ...next.additionalModelRequestFields };
+    delete next.additionalModelRequestFields.temperature;
+  }
+  return next as ClientOptions;
+}
+
+/** True for the provider rejections a temperature retry can fix: OpenAI's
+ *  `Unsupported value: 'temperature' ... Only the default (1) value is
+ *  supported`, Anthropic's `temperature is not supported when thinking is
+ *  enabled` (thrown client-side by the agents SDK), and equivalents. */
+function isTemperatureRejection(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return (
+    /temperature/i.test(message) &&
+    /(unsupported|not supported|must be 1|only the default|non-default)/i.test(message)
+  );
+}
+
 /** Mirrors the title-generation flow: resolve the main agent's provider config
  *  through `getProviderConfig` + the provider's `getOptions`, so the advisor
  *  inherits the exact credentials (api key, base URL, headers, param
@@ -87,7 +139,7 @@ async function resolveClientOptions({
   const options = await providerConfig.getOptions({
     req,
     endpoint,
-    model_parameters: { model },
+    model_parameters: { model, temperature: ADVISOR_TEMPERATURE },
     db,
   });
 
@@ -361,18 +413,39 @@ async function runAdvisor({
   model: string;
   clientOptions: ClientOptions;
 }): Promise<TJapaneseAdvice> {
-  const llm = initializeModel({
-    provider: provider as Providers,
-    // Streaming is useless for a one-shot JSON verdict and breaks against
-    // endpoints whose stream framing differs from the OpenAI SDK's.
-    // Low temperature keeps the JSON verdicts deterministic regardless of the
-    // endpoint's creative defaults.
-    clientOptions: { ...clientOptions, streaming: false, temperature: 0.1 },
-  });
+  const prompt = buildPrompt(text, profile, history);
+  // Streaming is useless for a one-shot JSON verdict and breaks against
+  // endpoints whose stream framing differs from the OpenAI SDK's. Temperature
+  // is deliberately not set here: `resolveClientOptions` already routed
+  // ADVISOR_TEMPERATURE through the provider's option transform, which strips
+  // it for models that only accept the default (see ADVISOR_TEMPERATURE).
+  const invokeAdvisor = (options: ClientOptions) =>
+    initializeModel({
+      provider: provider as Providers,
+      clientOptions: { ...options, streaming: false },
+    })
+      .withConfig({ runName: 'JapaneseAdvisor' })
+      .invoke([new HumanMessage(prompt)], { signal });
 
-  const response = await llm
-    .withConfig({ runName: 'JapaneseAdvisor' })
-    .invoke([new HumanMessage(buildPrompt(text, profile, history))], { signal });
+  let response;
+  try {
+    response = await invokeAdvisor(clientOptions);
+  } catch (error) {
+    // A transform that does not know the model (e.g. an OpenAI-compatible
+    // custom endpoint fronting a reasoning model under an unfamiliar name)
+    // lets the temperature through and upstream rejects it. Retry once
+    // without it — omitting temperature always yields the provider default,
+    // which is the `1` those models require.
+    if (
+      signal?.aborted === true ||
+      getSentTemperature(clientOptions) == null ||
+      !isTemperatureRejection(error)
+    ) {
+      throw error;
+    }
+    logger.warn('[JapaneseAdvisor] Provider rejected temperature; retrying without it', error);
+    response = await invokeAdvisor(withoutTemperature(clientOptions));
+  }
 
   const responseText = getContentText(response);
   if (!responseText) {
